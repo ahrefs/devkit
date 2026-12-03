@@ -165,9 +165,18 @@ module State = struct
     try
       if self_call = false then base_name := file;
       let ch = Files.open_out_append_text file in
+      let stdout_to_log =
+        try
+          let out = Unix.fstat Unix.stdout and err = Unix.fstat Unix.stderr in
+          out.st_kind = S_REG && out.st_dev = err.st_dev && out.st_ino = err.st_ino
+        with Unix.Unix_error _ -> false
+      in
       Std.finally
         (fun () -> close_out_noerr ch)
-        (fun () -> Unix.dup2 (Unix.descr_of_out_channel ch) Unix.stderr)
+        (fun () ->
+          let fd = Unix.descr_of_out_channel ch in
+          Unix.dup2 fd Unix.stderr;
+          if stdout_to_log then Unix.dup2 fd Unix.stdout)
         ()
     with
       e ->
