@@ -165,7 +165,7 @@ type ('a,'b) result = [ `Ok of 'a | `Error of 'b ]
 
 let space = Pcre2.regexp "[ \t]+"
 
-type reason = Url | Version | Method | Header | RequestLine | Split | Extra | NotAcceptable
+type reason = Url | Version | Method | Header | RequestLine | Split | Extra | NotAcceptable | TooLarge
 exception Parse of reason * string
 let failed reason s =
   let name =
@@ -174,6 +174,7 @@ let failed reason s =
   | RequestLine -> "RequestLine" | Split -> "split" | Header -> "header"
   | Extra -> "Extra"
   | NotAcceptable -> "Not Acceptable"
+  | TooLarge -> "size"
   in
   let s = Stre.shorten 1024 s in
   raise (Parse (reason, sprintf "%s : %S" name s))
@@ -515,6 +516,7 @@ let make_error = function
   | Url | RequestLine | Header | Split | Version | Extra -> `Bad_request
   | Method -> `Not_implemented
   | NotAcceptable -> `Not_acceptable
+  | TooLarge -> `Request_too_large
   in
   error, msg
 | Failure s -> `Bad_request, s
@@ -1091,10 +1093,12 @@ let handle_client_lwt client cin answer =
     | None -> failed Extra data
     | Some n when String.length data > n -> failed Extra (Stre.slice ~first:n data)
     | Some n when String.length data = n -> Lwt.return data
+    | Some n when n > cfg.max_request_size -> failed TooLarge (sprintf "content-length %d > max_request_size %d" n cfg.max_request_size)
     | Some n ->
-      let s = Bytes.create (n - String.length data) in
-      let%lwt () = timeout cfg.max_time.body (Lwt_io.read_into_exactly cin s 0 (n - String.length data)) in
-      Lwt.return (data ^ Bytes.unsafe_to_string s)
+      let s = Bytes.create n in
+      Bytes.blit_string data 0 s 0 (String.length data);
+      let%lwt () = timeout cfg.max_time.body (Lwt_io.read_into_exactly cin s (String.length data) (n - String.length data)) in
+      Lwt.return (Bytes.unsafe_to_string s)
   in
   (* TODO check that no extra bytes arrive *)
   client.req <- Body_lwt (String.length data);
