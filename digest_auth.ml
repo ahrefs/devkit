@@ -18,37 +18,27 @@ type digest_request = {
 
 module Parse = struct (* awful *)
 
-let appendlst lst elem =
-   lst := List.append !lst [elem]
+(** Split on [,], dropping every space, double quote, CR and LF (not just at the ends); empty tokens are skipped. *)
+let tokens s =
+  let buf = Buffer.create 64 in
+  let acc = ref [] in
+  let flush () = if Buffer.length buf > 0 then (acc := Buffer.contents buf :: !acc; Buffer.clear buf) in
+  String.iter (function ',' -> flush () | ' ' | '"' | '\n' | '\r' -> () | c -> Buffer.add_char buf c) s;
+  flush ();
+  List.rev !acc
 
-let appendstr str elem =
-  str := ((!str) ^ elem)
-
-let lowparse elem curstr curlist =
-  if elem = ',' then begin
-    if (String.length !curstr) > 0 then begin
-    appendlst curlist !curstr ; end;
-    curstr:="";
-  end else if (elem <>  ' ')&&(elem <> '"')&&(elem<>'\n')&&(elem<>'\r') then appendstr curstr (Char.escaped elem)
-
-let make_tuple a b = (a,b)
-
-let highparse str curlist  =
-  let first_equal = try String.index str '='with Not_found -> Exn.fail "symbol = not found in %s" str in
-  appendlst curlist (make_tuple (String.sub str 0 first_equal) (String.sub str (first_equal+1) (String.length(str)-1-first_equal)))
+let pair_separated_by_equal str =
+  match String.index_opt str '=' with
+  | None -> Exn.fail "symbol = not found in %s" str
+  | Some i -> String.sub str 0 i, String.sub str (i+1) (String.length str - i - 1)
 
 let digest_request_from_string s =
    if String.length s < 6 then Exn.fail "Digest string too short";
    let s1 = String.sub s 0 6 in
    if String.lowercase_ascii s1 <> "digest" then Exn.fail "Authorization fail - non-digest trying to connect";
    let str = String.sub s 6 ((String.length s) - 6) in
-   let tmpstr = ref "" in
-   let a = str^"," in
-   let tmplist = ref [] in
-   String.iter (fun a -> lowparse a tmpstr tmplist) a;
-   let resultlist = ref [] in
-   List.iter (fun a -> highparse a resultlist) !tmplist;
-   let get k = try List.assoc k !resultlist with Not_found -> "" in
+   let resultlist = List.map pair_separated_by_equal (tokens str) in
+   let get k = try List.assoc k resultlist with Not_found -> "" in
    {
       name     = get "username";
       crealm   = get "realm";
