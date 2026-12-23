@@ -265,19 +265,21 @@ module Http (IO : IO_TYPE) (Curl_IO : CURL with type 'a t = 'a IO.t) : HTTP with
       Curl.set_url h url;
       curl_default_setup h;
       setup h;
-      let b = Buffer.create 10 in
+      let blocks = ref [] in
       let read_size = ref 0 in
       Curl.set_writefunction h begin fun s ->
-        Buffer.add_string b s;
         let l = String.length s in
         read_size += l;
         match max_size with
         | Some max_size when !read_size > max_size -> Exn.fail "received too much data (%db) when max is %db" !read_size max_size
-        | _ -> l
+        | _ -> blocks := s :: !blocks; l
       end;
       timer |> Option.may (fun t -> t#mark "Web.http");
       catch (fun () -> Curl_IO.perform h) (fun exn -> update_timer h timer; IO.raise exn) >>= fun code ->
-      (update_timer h timer; return @@ result (h,match code with CURLE_OK -> Ok (Curl.get_httpcode h, Buffer.contents b) | err -> Error err))
+      (update_timer h timer; return @@ result (h,match code with CURLE_OK ->
+        (* blocks are newest first; concat copies them once, a single block not at all *)
+        let body = match !blocks with [ block ] -> block | blocks -> String.concat "" (List.rev blocks) in
+        Ok (Curl.get_httpcode h, body) | err -> Error err))
     end
 
   let verbose_curl_result_plain nr_http action t (h,r) =
