@@ -761,6 +761,36 @@ let () = test "Files.save_as no temp file left on failure" @@ fun () ->
   assert_bool "temp file should not exist" (not (Sys.file_exists temp));
   assert_bool "target file should not exist" (not (Sys.file_exists path))
 
+let () = test "Files.save_as closes the channel and preserves the target on flush failure" @@ fun () ->
+  skip_if (not (Sys.file_exists "/dev/full")) "requires /dev/full";
+  with_temp_path "test_save_as_full.txt" @@ fun path ->
+  with_temp_path "test_save_as_unrelated.txt" @@ fun unrelated ->
+  Out_channel.with_open_text path (fun oc -> output_string oc "old");
+  Out_channel.with_open_gen [Open_wronly] 0 "/dev/full" @@ fun full ->
+  List.iter (fun flush_in_callback ->
+    let saved = ref None in
+    (try
+       Files.save_as path (fun oc ->
+         let fd = Unix.descr_of_out_channel oc in
+         Unix.dup2 (Unix.descr_of_out_channel full) fd;
+         saved := Some (oc, fd);
+         output_string oc "corruption";
+         if flush_in_callback then flush oc);
+       assert_failure "expected a flush error"
+     with Sys_error _ -> ());
+    let oc, fd = Option.get !saved in
+    (* Reopen the lowest free fd while the failed channel is still reachable. *)
+    Out_channel.with_open_bin unrelated (fun other ->
+      assert_equal ~msg:"expected descriptor reuse" fd (Unix.descr_of_out_channel other);
+      flush_all ());
+    assert_equal ~msg:"flush_all wrote to an unrelated file" ~printer:(sprintf "%S")
+      "" (In_channel.with_open_bin unrelated In_channel.input_all);
+    (match Unix.descr_of_out_channel oc with
+     | exception Sys_error _ -> ()
+     | _ -> assert_failure "output channel still open after flush failure");
+    assert_equal ~printer:id "old" (In_channel.with_open_text path In_channel.input_all)
+  ) [true; false]
+
 let () = test "Files.save_as writes to /dev/null without error" @@ fun () ->
   Files.save_as "/dev/null" (fun oc -> output_string oc "discarded\n");
   let temp = Printf.sprintf "/dev/null.save.%d.%d.tmp" (U.gettid ()) (Thread.id @@ Thread.self ()) in
