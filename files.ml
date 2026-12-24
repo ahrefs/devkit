@@ -71,17 +71,18 @@ let save_as_regular name ?(mode=0o644) f =
   (* not using make_temp_file cause same dir is needed for atomic rename *)
   let tid = Thread.id @@ Thread.self () in
   let temp = Printf.sprintf "%s.save.%d.%d.tmp" name (U.gettid ()) tid in
-  bracket (Unix.openfile temp [Unix.O_WRONLY;Unix.O_CREAT] mode) Unix.close begin fun fd ->
-    try
-      let ch = Unix.out_channel_of_descr fd in
-(*       Unix.fchmod fd mode; *)
-      f ch;
-      flush ch;
-      U.fsync fd;
-      Unix.rename temp name
-    with
-      exn -> Exn.suppress Unix.unlink temp; raise exn
-  end
+  let ch = open_out_gen [Open_wronly; Open_creat; Open_excl; Open_binary] mode temp in
+  try
+    f ch;
+    flush ch;
+    U.fsync (Unix.descr_of_out_channel ch);
+    close_out ch;
+    Unix.rename temp name
+  with exn ->
+    (* Invalidate the channel even if flushing its buffer fails again. *)
+    close_out_noerr ch;
+    Exn.suppress Unix.unlink temp;
+    raise exn
 
 let rec save_as name ?mode f =
   match (Unix.lstat name).st_kind with
