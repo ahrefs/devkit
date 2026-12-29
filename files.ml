@@ -68,10 +68,11 @@ let mkdir_p ?(perm=0o755) path =
   aux path
 
 let save_as_regular name ?(mode=0o644) f =
-  (* not using make_temp_file cause same dir is needed for atomic rename *)
-  let tid = Thread.id @@ Thread.self () in
-  let temp = Printf.sprintf "%s.save.%d.%d.tmp" name (U.gettid ()) tid in
-  let ch = open_out_gen [Open_wronly; Open_creat; Open_excl; Open_binary] mode temp in
+  (* Keep the temporary file in the same directory for atomic rename. *)
+  let temp, ch =
+    Filename.open_temp_file ~temp_dir:(Filename.dirname name)
+      ~mode:[Open_binary] ~perms:mode (Filename.basename name ^ ".save.") ".tmp"
+  in
   try
     f ch;
     flush ch;
