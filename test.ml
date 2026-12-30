@@ -748,23 +748,57 @@ let () = test "Files.save_as overwrites existing regular file" @@ fun () ->
   let content = In_channel.with_open_text path In_channel.input_all in
   assert_equal ~printer:id "new\n" content
 
+let assert_no_save_temp path =
+  let prefix = Filename.basename path ^ ".save." in
+  Sys.readdir (Filename.dirname path) |> Array.iter (fun name ->
+    if Stdlib.String.starts_with ~prefix name then
+      assert_failure ("temporary file left behind: " ^ name))
+
 let () = test "Files.save_as no temp file left on success" @@ fun () ->
   with_temp_path "test_save_as_no_temp.txt" @@ fun path ->
   Files.save_as path (fun oc -> output_string oc "data\n");
-  let temp = Printf.sprintf "%s.save.%d.%d.tmp" path (U.gettid ()) (Thread.id @@ Thread.self ()) in
-  assert_bool "temp file should not exist" (not (Sys.file_exists temp))
+  assert_no_save_temp path
 
 let () = test "Files.save_as no temp file left on failure" @@ fun () ->
   with_temp_path "test_save_as_fail.txt" @@ fun path ->
   (try Files.save_as path (fun _oc -> failwith "boom") with Failure _ -> ());
-  let temp = Printf.sprintf "%s.save.%d.%d.tmp" path (U.gettid ()) (Thread.id @@ Thread.self ()) in
-  assert_bool "temp file should not exist" (not (Sys.file_exists temp));
+  assert_no_save_temp path;
   assert_bool "target file should not exist" (not (Sys.file_exists path))
 
+let () = test "Files.save_as closes the channel and preserves the target on flush failure" @@ fun () ->
+  skip_if (not (Sys.file_exists "/dev/full")) "requires /dev/full";
+  with_temp_path "test_save_as_full.txt" @@ fun path ->
+  with_temp_path "test_save_as_unrelated.txt" @@ fun unrelated ->
+  Out_channel.with_open_text path (fun oc -> output_string oc "old");
+  Out_channel.with_open_gen [Open_wronly] 0 "/dev/full" @@ fun full ->
+  List.iter (fun flush_in_callback ->
+    let saved = ref None in
+    (try
+       Files.save_as path (fun oc ->
+         let fd = Unix.descr_of_out_channel oc in
+         Unix.dup2 (Unix.descr_of_out_channel full) fd;
+         saved := Some (oc, fd);
+         output_string oc "corruption";
+         if flush_in_callback then flush oc);
+       assert_failure "expected a flush error"
+     with Sys_error _ -> ());
+    let oc, fd = Option.get !saved in
+    (* Reopen the lowest free fd while the failed channel is still reachable. *)
+    Out_channel.with_open_bin unrelated (fun other ->
+      assert_equal ~msg:"expected descriptor reuse" fd (Unix.descr_of_out_channel other);
+      flush_all ());
+    assert_equal ~msg:"flush_all wrote to an unrelated file" ~printer:(sprintf "%S")
+      "" (In_channel.with_open_bin unrelated In_channel.input_all);
+    (match Unix.descr_of_out_channel oc with
+     | exception Sys_error _ -> ()
+     | _ -> assert_failure "output channel still open after flush failure");
+    assert_equal ~printer:id "old" (In_channel.with_open_text path In_channel.input_all)
+  ) [true; false]
+
 let () = test "Files.save_as writes to /dev/null without error" @@ fun () ->
-  Files.save_as "/dev/null" (fun oc -> output_string oc "discarded\n");
-  let temp = Printf.sprintf "/dev/null.save.%d.%d.tmp" (U.gettid ()) (Thread.id @@ Thread.self ()) in
-  assert_bool "temp file should not exist" (not (Sys.file_exists temp));
+  Files.save_as "/dev/null" (fun oc ->
+    assert_equal Unix.S_CHR (Unix.fstat (Unix.descr_of_out_channel oc)).st_kind;
+    output_string oc "discarded\n");
   assert_bool "/dev/null should be a char device" ((Unix.stat "/dev/null").st_kind = Unix.S_CHR)
 
 let () = test "Files.save_as writes to named pipe (FIFO)" @@ fun () ->
@@ -780,10 +814,10 @@ let () = test "Files.save_as no temp file created for FIFO" @@ fun () ->
   with_temp_path "test_save_as_fifo2" @@ fun fifo_path ->
   Unix.mkfifo fifo_path 0o644;
   let reader = Thread.create (fun () -> ignore (In_channel.with_open_text fifo_path In_channel.input_all)) () in
-  Files.save_as fifo_path (fun oc -> output_string oc "data\n");
-  Thread.join reader;
-  let temp = Printf.sprintf "%s.save.%d.%d.tmp" fifo_path (U.gettid ()) (Thread.id @@ Thread.self ()) in
-  assert_bool "temp file should not exist" (not (Sys.file_exists temp))
+  Files.save_as fifo_path (fun oc ->
+    assert_equal Unix.S_FIFO (Unix.fstat (Unix.descr_of_out_channel oc)).st_kind;
+    output_string oc "data\n");
+  Thread.join reader
 
 let () = test "Files.save_as writes through symlink without clobbering it" @@ fun () ->
   with_temp_path "test_save_as_symlink_target.txt" @@ fun target ->
